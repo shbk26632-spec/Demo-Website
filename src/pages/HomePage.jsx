@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { categories, medicineDirectory, nearbyPharmacies, products, sampleAvailabilityLabel } from '../data/medicine.js'
 import { demoOrderSteps, getDemoOtp, getOrderStepIndex } from '../data/demoWorkflow.js'
 import useCustomerOrders from '../hooks/useCustomerOrders.js'
+import { api } from '../lib/api.js'
 
 function Icon({ name, size = 20 }) {
   const paths = {
@@ -40,8 +41,35 @@ function ProductArtwork({ product }) {
 function RequestDrawer({ basket, onChange, onClose, onSubmit, sent, sentOrder, error, submitting }) {
   const [customerName, setCustomerName] = useState('')
   const [deliveryArea, setDeliveryArea] = useState('Gulberg III')
+  const [riderLookup, setRiderLookup] = useState({ loading: true, riders: [], error: '' })
+  const [preferredRiderId, setPreferredRiderId] = useState('')
+  const [riderChoiceConfirmed, setRiderChoiceConfirmed] = useState(false)
+  const [riderRefresh, setRiderRefresh] = useState(0)
   const items = Object.entries(basket).map(([id, quantity]) => ({ product: products.find((item) => item.id === id), quantity })).filter((item) => item.product)
   const total = items.reduce((sum, item) => sum + item.product.price * item.quantity, 0)
+
+  useEffect(() => {
+    let active = true
+    setRiderLookup((current) => ({ ...current, loading: true, error: '' }))
+    api(`/api/demo/riders?area=${encodeURIComponent(deliveryArea)}`)
+      .then(({ riders }) => {
+        if (active) setRiderLookup({ loading: false, riders, error: '' })
+      })
+      .catch((issue) => {
+        if (active) setRiderLookup({ loading: false, riders: [], error: issue.message })
+      })
+    return () => { active = false }
+  }, [deliveryArea, riderRefresh])
+
+  async function submitRequest(request) {
+    const result = await onSubmit(request)
+    if (result === 'rider-unavailable') {
+      setPreferredRiderId('')
+      setRiderChoiceConfirmed(false)
+      setRiderRefresh((current) => current + 1)
+    }
+  }
+
   return (
     <div className="drawer-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
       <aside className="request-drawer" role="dialog" aria-modal="true" aria-labelledby="request-title">
@@ -51,12 +79,13 @@ function RequestDrawer({ basket, onChange, onClose, onSubmit, sent, sentOrder, e
             <span className="success-check"><Icon name="check" size={26} /></span>
             <h3>Demo request placed</h3>
             {sentOrder && <><p className="request-order-id">{sentOrder.id} <span>·</span> {sentOrder.status}</p><p>Follow this demo order’s live progress in the tracking panel on this page.</p></>}
-            <p className="request-disclaimer">Demo only: no pharmacy is contacted and no payment is taken.</p>
+            {sentOrder?.preferredRider && <p className="request-rider-confirmation">Preferred rider saved: <strong>{sentOrder.preferredRider}</strong>. Final assignment happens when the pharmacy has prepared the order.</p>}
+            <p className="request-disclaimer">Demo only: rider availability is illustrative; no pharmacy or rider is contacted and no payment is taken.</p>
             <button className="button button-dark button-wide" onClick={onClose}>Got it</button>
           </div>
         ) : (
           <>
-            <p className="drawer-description">Place a demo request. A sample pharmacy will confirm availability and price before you accept the quote.</p>
+            <p className="drawer-description">Review your items, then we’ll check available demo riders serving your delivery area. You can save a rider preference before placing the request.</p>
             <div className="request-items">
               {items.map(({ product, quantity }) => (
                 <article className="request-item" key={product.id}>
@@ -67,12 +96,23 @@ function RequestDrawer({ basket, onChange, onClose, onSubmit, sent, sentOrder, e
               ))}
             </div>
             <div className="request-total"><span>Indicative items total</span><strong>{formatPrice(total)}</strong></div>
-            <form className="request-checkout" onSubmit={(event) => { event.preventDefault(); onSubmit({ customerName, deliveryArea }) }}>
+            <section className="rider-match-panel" aria-live="polite" aria-label="Nearby demo rider availability">
+              <div className="rider-match-heading"><span className="rider-match-icon"><Icon name="pin" size={18} /></span><div><p className="shop-eyebrow">DELIVERY MATCH · DEMO</p><h3>Riders serving {deliveryArea}</h3></div><button className="rider-refresh-button" type="button" onClick={() => setRiderRefresh((current) => current + 1)} disabled={riderLookup.loading} aria-label="Refresh rider availability">↻</button></div>
+              <p className="rider-match-note">Checking current sample availability. Rider matches use service areas, not live GPS.</p>
+              {riderLookup.loading ? <p className="rider-match-state"><span className="rider-search-pulse" /> Checking nearby demo riders…</p> : riderLookup.error ? <div className="rider-match-state rider-match-error"><span>{riderLookup.error}</span><button type="button" onClick={() => setRiderRefresh((current) => current + 1)}>Retry check</button><button type="button" onClick={() => { setPreferredRiderId(''); setRiderChoiceConfirmed(true) }}>Continue without a preference</button></div> : riderLookup.riders.length ? (
+                <>
+                  <div className="rider-match-list">{riderLookup.riders.map((rider) => <button className={`rider-match-option${preferredRiderId === rider.id ? ' rider-match-selected' : ''}`} type="button" key={rider.id} aria-pressed={preferredRiderId === rider.id} onClick={() => { setPreferredRiderId(rider.id); setRiderChoiceConfirmed(true) }}><span className="rider-avatar">{rider.name.split(' ').map((part) => part[0]).join('')}</span><span className="rider-option-info"><strong>{rider.name}</strong><small>{rider.area} · {rider.availability}</small></span><span className="rider-option-rating">★ {rider.rating}</span><span className="rider-option-check"><Icon name="check" size={15} /></span></button>)}</div>
+                  <button className={`rider-skip-button${riderChoiceConfirmed && !preferredRiderId ? ' rider-skip-selected' : ''}`} type="button" onClick={() => { setPreferredRiderId(''); setRiderChoiceConfirmed(true) }}>I’ll choose a rider later</button>
+                </>
+              ) : <div className="rider-match-state"><span>No demo riders are available right now.</span><button type="button" onClick={() => { setPreferredRiderId(''); setRiderChoiceConfirmed(true) }}>Continue without a preference</button></div>}
+              {preferredRiderId && riderChoiceConfirmed && <p className="rider-preference-note">Preference saved for dispatch after pharmacy confirmation. It is not a confirmed rider booking.</p>}
+            </section>
+            <form className="request-checkout" onSubmit={(event) => { event.preventDefault(); submitRequest({ customerName, deliveryArea, preferredRiderId }) }}>
               <label className="request-field"><span>Your name</span><input value={customerName} onChange={(event) => setCustomerName(event.target.value)} placeholder="Name for this demo order" required maxLength={60} /></label>
-              <label className="request-field"><span>Delivery area</span><select value={deliveryArea} onChange={(event) => setDeliveryArea(event.target.value)}><option>Gulberg III</option><option>Gulberg II</option><option>Main Market</option><option>Liberty Market</option></select></label>
+              <label className="request-field"><span>Delivery area</span><select value={deliveryArea} onChange={(event) => { setDeliveryArea(event.target.value); setPreferredRiderId(''); setRiderChoiceConfirmed(false) }}><option>Gulberg III</option><option>Gulberg II</option><option>Main Market</option><option>Liberty Market</option></select></label>
               {error && <p className="ops-workflow-error" role="alert">{error}</p>}
-              <p className="request-disclaimer">Cash on delivery · illustrative workflow only · no live pharmacy or rider is contacted.</p>
-              <button className="button button-dark button-wide" disabled={!items.length || submitting} type="submit">{submitting ? 'Placing request…' : 'Place demo order'} <Icon name="arrow" size={18} /></button>
+              <p className="request-disclaimer">Cash on delivery · illustrative workflow only · the pharmacy confirms stock and price before fulfilment.</p>
+              <button className="button button-dark button-wide" disabled={!items.length || submitting || riderLookup.loading || !riderChoiceConfirmed} type="submit">{submitting ? 'Placing request…' : 'Place demo order'} <Icon name="arrow" size={18} /></button>
             </form>
           </>
         )}
@@ -105,6 +145,7 @@ function CustomerOrders({ orders, onAcceptQuote, onDeclineQuote, error }) {
         <p className="customer-order-summary">{order.itemDetails?.map((item) => `${item.quantity} × ${item.name}`).join(', ') || order.items} · {order.area} · {order.pharmacy}</p>
         <OrderProgress status={order.status} />
         {order.status === 'Awaiting customer' && <div className="customer-quote-action"><p><strong>{order.pharmacy}</strong> confirmed availability at <b>{formatPrice(order.quotedTotal ?? order.total)}</b>. Accept to send it to the pharmacy for packing.</p><div><button className="button button-dark" onClick={() => onAcceptQuote(order.id)}>Accept quote</button><button className="customer-decline-button" onClick={() => onDeclineQuote(order.id)}>Decline</button></div></div>}
+        {order.preferredRider && order.rider === 'Not assigned' && <p className="customer-rider-line">Your rider preference <strong>{order.preferredRider}</strong> <span>· assignment follows pharmacy preparation</span></p>}
         {['Rider assigned', 'Picked up', 'On the way'].includes(order.status) && <p className="customer-delivery-code">Demo delivery code <strong>{getDemoOtp(order)}</strong><span>Share with the rider at handoff.</span></p>}
         {order.status === 'Cancelled' && <p className="customer-cancelled-note">This demo quote was declined. No payment or delivery was created.</p>}
         {order.rider !== 'Not assigned' && <p className="customer-rider-line">Delivery partner <strong>{order.rider}</strong></p>}
@@ -148,10 +189,10 @@ export default function HomePage() {
   const sentOrder = customerOrders.find((order) => order.id === createdOrderId)
 
   function addProduct(id) {
-    setBasket((current) => ({ ...current, [id]: (current[id] || 0) + 1 }))
     const product = products.find((item) => item.id === id)
-    setToast(`${product.name} added to your request`)
-    window.setTimeout(() => setToast(''), 2600)
+    if (!product) return
+    setBasket((current) => ({ ...current, [id]: (current[id] || 0) + 1 }))
+    openRequest()
   }
 
   function changeQuantity(id, amount) {
@@ -171,17 +212,19 @@ export default function HomePage() {
     setDrawerOpen(true)
   }
 
-  async function placeDemoOrder({ customerName, deliveryArea }) {
+  async function placeDemoOrder({ customerName, deliveryArea, preferredRiderId }) {
     setRequestError('')
     setSubmittingRequest(true)
     try {
       const items = Object.entries(basket).map(([id, quantity]) => ({ id, quantity }))
-      const order = await createOrder({ customer: customerName, area: deliveryArea, items })
+      const order = await createOrder({ customer: customerName, area: deliveryArea, items, preferredRiderId })
       setCreatedOrderId(order.id)
       setBasket({})
       setRequestSent(true)
+      return true
     } catch (issue) {
       setRequestError(issue.message)
+      if (issue.status === 409 && preferredRiderId) return 'rider-unavailable'
     } finally {
       setSubmittingRequest(false)
     }
@@ -281,6 +324,7 @@ export default function HomePage() {
                 return pharmacy?.name.toLowerCase().includes(searchTerm)
               })
               const brands = [...new Set(medicine.offers.map((offer) => offer.brand))]
+              const catalogueProduct = products.find((product) => product.medicineId === medicine.id)
               return <article className="medicine-result-card" key={medicine.id}>
                 <div className="medicine-result-summary">
                   <div><span className="medicine-result-category">{medicine.category}</span><h4>{medicine.name}</h4><p><strong>Salt / active ingredient</strong><span>{medicine.salt}</span><i />{medicine.strength}</p></div>
@@ -299,6 +343,7 @@ export default function HomePage() {
                     </div>
                   })}
                 </div>
+                {catalogueProduct && <div className="medicine-result-action"><span>Catalogue option · {formatPrice(catalogueProduct.price)}</span><button type="button" onClick={() => addProduct(catalogueProduct.id)}>Add {medicine.name} to request <Icon name="arrow" size={16} /></button></div>}
               </article>
             })}
           </div> : <div className="medicine-no-results"><strong>No salt or brand match for “{query}”.</strong><span>Try paracetamol, Panadol, ibuprofen, cetirizine, or ORS.</span><button className="text-button" onClick={() => setQuery('')}>Clear search</button></div>}

@@ -60,6 +60,12 @@ function requireAdmin(request, response, next) {
   if (request.session.authenticated) return next()
   return response.status(401).json({ error: 'Please sign in to manage this workspace.' })
 }
+const serviceZones = {
+  'Gulberg III': 'gulberg',
+  'Gulberg II': 'gulberg',
+  'Main Market': 'main-market',
+  'Liberty Market': 'liberty',
+}
 async function readProjects() { return JSON.parse(await fs.readFile(projectsPath, 'utf8')) }
 async function writeProjects(projects) { await fs.writeFile(projectsPath, JSON.stringify(projects, null, 2)) }
 async function readDemoWorkflow() { return JSON.parse(await fs.readFile(demoWorkflowPath, 'utf8')) }
@@ -137,14 +143,40 @@ app.get('/api/demo/admin/workflow', requireAdmin, async (_request, response, nex
     response.json({ ...workflow, orders: workflow.orders.map(publicOrder) })
   } catch (error) { next(error) }
 })
+app.get('/api/demo/riders', async (request, response, next) => {
+  try {
+    const area = request.query.area
+    if (!Object.prototype.hasOwnProperty.call(serviceZones, area)) return response.status(400).json({ error: 'Choose a supported Lahore delivery area.' })
+    await workflowQueue
+    const workflow = await readDemoWorkflow()
+    const riders = workflow.riders
+      .filter((rider) => rider.status === 'Available')
+      .map((rider) => ({
+        id: rider.id,
+        name: rider.name,
+        area: rider.area,
+        rating: rider.rating,
+        availability: rider.area === area
+          ? 'In your area'
+          : serviceZones[rider.area] === serviceZones[area] ? 'Nearby zone' : 'Nearby service area',
+        priority: rider.area === area ? 0 : serviceZones[rider.area] === serviceZones[area] ? 1 : 2,
+      }))
+      .sort((left, right) => left.priority - right.priority || left.name.localeCompare(right.name))
+      .map(({ priority, ...rider }) => rider)
+    response.set('Cache-Control', 'no-store')
+    response.json({ riders })
+  } catch (error) { next(error) }
+})
 app.post('/api/demo/orders', async (request, response, next) => {
   try {
     const customer = typeof request.body?.customer === 'string' ? request.body.customer.trim().replace(/\s+/g, ' ') : ''
     const area = request.body?.area
     const allowedAreas = ['Gulberg III', 'Gulberg II', 'Main Market', 'Liberty Market']
+    const preferredRiderId = request.body?.preferredRiderId ?? ''
     const requestedItems = request.body?.items
     if (customer.length < 2 || customer.length > 60) return response.status(400).json({ error: 'Enter a name between 2 and 60 characters.' })
     if (!allowedAreas.includes(area)) return response.status(400).json({ error: 'Choose a supported Lahore delivery area.' })
+    if (typeof preferredRiderId !== 'string') return response.status(400).json({ error: 'Choose a valid preferred rider or continue without one.' })
     if (!Array.isArray(requestedItems) || requestedItems.length < 1 || requestedItems.length > 20) return response.status(400).json({ error: 'Add between 1 and 20 items to the request.' })
 
     const itemDetails = []
@@ -163,6 +195,10 @@ app.post('/api/demo/orders', async (request, response, next) => {
     const total = itemDetails.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0)
     const trackingToken = crypto.randomBytes(32).toString('base64url')
     const result = await mutateDemoWorkflow((workflow) => {
+      const preferredRider = preferredRiderId
+        ? workflow.riders.find((rider) => rider.id === preferredRiderId && rider.status === 'Available')
+        : null
+      if (preferredRiderId && !preferredRider) throw httpError(409, 'That rider is no longer available. Refresh nearby riders and choose again.')
       const id = `DD-${workflow.nextOrderNumber}`
       const order = {
         id,
@@ -172,6 +208,7 @@ app.post('/api/demo/orders', async (request, response, next) => {
         itemDetails,
         pharmacy: 'Awaiting confirmation',
         rider: 'Not assigned',
+        ...(preferredRider && { preferredRiderId: preferredRider.id, preferredRider: preferredRider.name }),
         total,
         status: 'Awaiting pharmacy',
         time: new Intl.DateTimeFormat('en-PK', { hour: 'numeric', minute: '2-digit' }).format(new Date()),

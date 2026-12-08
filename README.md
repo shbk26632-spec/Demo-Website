@@ -30,9 +30,11 @@ The customer storefront is at `http://127.0.0.1:5173/`; open the operations dash
 
 ## Demo order workflow
 
-1. Add catalogue items to a request and place a demo order from the storefront.
-2. Sign in to the operations dashboard using the existing `ADMIN_EMAIL` and `ADMIN_PASSWORD` values in `.env`.
-3. Manage the order: choose a verified pharmacy and quote, accept the quote on the storefront, mark the sealed order ready, assign an available rider, confirm pickup, start delivery, then enter the customer's delivery code.
+1. Add a catalogue item (or a medicine search match) to open the request drawer.
+2. The drawer checks the backend for available demo riders serving the chosen area. Select a preferred rider, or continue without one; the preference is not a reservation, and operations confirms the actual rider after pharmacy preparation.
+3. Place a demo request. A sample pharmacy confirms availability and price before the customer accepts the quote.
+4. Sign in to the operations dashboard using the existing `ADMIN_EMAIL` and `ADMIN_PASSWORD` values in `.env`.
+5. Manage the order: choose a verified pharmacy and quote, accept the quote on the storefront, mark the sealed order ready, assign an available rider (the customer's preference is preselected when still available), confirm pickup, start delivery, then enter the customer's delivery code.
 
 Orders, rider availability, pharmacy reviews, support cases, and workflow audit events are stored in `data/dawacare-demo-workflow.json`. The tracking credential for each customer-created order is kept in that browser so customers can view and respond to their own demo request. Admin API changes require the existing HTTP-only session login.
 
