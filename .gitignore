@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.env
+data/projects.json
+data/dawacare-demo-workflow.json
+public/uploads/
+npm-debug.log*
