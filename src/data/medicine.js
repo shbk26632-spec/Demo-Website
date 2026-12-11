@@ -88,6 +88,7 @@ export const medicineDirectory = [
 ]
 
 export const sampleAvailabilityLabel = 'DEMO STOCK · NOT LIVE'
+export const RIDER_DELIVERY_FEE = 150
 
 export const initialOrders = [
   { id: 'DD-1048', customer: 'Ayesha R.', area: 'Gulberg III', items: '2 items', pharmacy: 'Wellcare Pharmacy', rider: 'Bilal Ahmed', total: 620, status: 'At pharmacy', time: '10:42 AM', payment: 'Cash on delivery' },
@@ -112,12 +113,12 @@ export const initialPharmacies = [
 ]
 
 export const initialRiders = [
-  { id: 'RD-031', name: 'Bilal Ahmed', area: 'Gulberg III', status: 'On delivery', deliveries: 214, rating: '4.9' },
-  { id: 'RD-032', name: 'Omar Farooq', area: 'Liberty Market', status: 'On delivery', deliveries: 176, rating: '4.8' },
-  { id: 'RD-033', name: 'Zain Ali', area: 'Gulberg II', status: 'Available', deliveries: 98, rating: '4.9' },
-  { id: 'RD-034', name: 'Haris Mahmood', area: 'Main Market', status: 'Offline', deliveries: 132, rating: '4.7' },
-  { id: 'RD-035', name: 'Adeel Khan', area: 'Main Market', status: 'Available', deliveries: 84, rating: '4.8' },
-  { id: 'RD-036', name: 'Noman Sheikh', area: 'Gulberg III', status: 'Offline', deliveries: 61, rating: '4.6' },
+  { id: 'RD-031', name: 'Bilal Ahmed', area: 'Gulberg III', status: 'On delivery', deliveries: 214, rating: '4.9', deliveryFee: RIDER_DELIVERY_FEE, earnings: 0 },
+  { id: 'RD-032', name: 'Omar Farooq', area: 'Liberty Market', status: 'On delivery', deliveries: 176, rating: '4.8', deliveryFee: RIDER_DELIVERY_FEE, earnings: 0 },
+  { id: 'RD-033', name: 'Zain Ali', area: 'Gulberg II', status: 'Available', deliveries: 98, rating: '4.9', deliveryFee: RIDER_DELIVERY_FEE, earnings: 0 },
+  { id: 'RD-034', name: 'Haris Mahmood', area: 'Main Market', status: 'Offline', deliveries: 132, rating: '4.7', deliveryFee: RIDER_DELIVERY_FEE, earnings: 0 },
+  { id: 'RD-035', name: 'Adeel Khan', area: 'Main Market', status: 'Available', deliveries: 84, rating: '4.8', deliveryFee: RIDER_DELIVERY_FEE, earnings: 0 },
+  { id: 'RD-036', name: 'Noman Sheikh', area: 'Gulberg III', status: 'Offline', deliveries: 61, rating: '4.6', deliveryFee: RIDER_DELIVERY_FEE, earnings: 0 },
 ]
 
 export const initialCases = [

@@ -1,41 +1,25 @@
 # DawaCare web demo
 
-Responsive medicine storefront and operations dashboard built with React, Vite, and the project's existing Express API.
+Responsive medicine storefront, operations dashboard, and rider dispatch console built with React, Vite, and the project's Express API.
 
 ## Start locally
 
 ```bash
 npm install
-```
-
-Open two terminals in this folder and run:
-
-```bash
 npm run server
-```
-
-```bash
 npm run dev
 ```
 
-The customer storefront is at `http://127.0.0.1:5173/`; open the operations dashboard at `http://127.0.0.1:5173/admin.html`. The optional `npm run admin` command serves that dashboard on port 5174.
-
-## Application files
-
-- `src/data/medicine.js`: storefront catalogue and seeded operational records.
-- `src/pages/HomePage.jsx`: customer storefront and demo order tracking.
-- `src/pages/AdminPage.jsx`: authenticated operations dashboard and rider workflow.
-- `server.mjs`: Express API, admin session endpoints, and JSON-backed order persistence.
-- `src/styles.css`: responsive storefront and operations styling.
+Open the customer storefront at `http://127.0.0.1:5173/`, the operations dashboard at `http://127.0.0.1:5173/admin.html`, and the rider demo console at `http://127.0.0.1:5173/rider.html`. Configure `ADMIN_EMAIL` and `ADMIN_PASSWORD` in the ignored local `.env` file to sign in to operations.
 
 ## Demo order workflow
 
-1. Add a catalogue item (or a medicine search match) to open the request drawer.
-2. The drawer checks the backend for available demo riders serving the chosen area. Select a preferred rider, or continue without one; the preference is not a reservation, and operations confirms the actual rider after pharmacy preparation.
-3. Place a demo request. A sample pharmacy confirms availability and price before the customer accepts the quote.
-4. Sign in to the operations dashboard using the existing `ADMIN_EMAIL` and `ADMIN_PASSWORD` values in `.env`.
-5. Manage the order: choose a verified pharmacy and quote, accept the quote on the storefront, mark the sealed order ready, assign an available rider (the customer's preference is preselected when still available), confirm pickup, start delivery, then enter the customer's delivery code.
+1. Add medicine and place a demo request from the storefront. The estimated customer total includes a fixed PKR 150 delivery fee.
+2. Operations selects a verified pharmacy and sends its final medicine quote. The customer accepts or declines it from the storefront.
+3. After the accepted order is prepared and sealed, operations marks it ready. The platform offers it to available riders in the closest sample service area.
+4. The first eligible rider to accept is assigned. Only that rider's console response includes the bag reference; customer and operations order views do not.
+5. The rider confirms pickup, starts delivery, and enters the customer's handoff code. Successful completion credits PKR 150 to that rider's demo earnings.
 
-Orders, rider availability, pharmacy reviews, support cases, and workflow audit events are stored in `data/dawacare-demo-workflow.json`. The tracking credential for each customer-created order is kept in that browser so customers can view and respond to their own demo request. Admin API changes require the existing HTTP-only session login.
+The rider console uses a profile switcher to simulate different riders; it is not rider authentication. Customer tracking tokens are stored in that customer's browser. Orders and workflow data persist in `data/dawacare-demo-workflow.json`.
 
-This is a local, single-server prototype: no pharmacy or rider is contacted, and no payment or notification is sent. The JSON file is not appropriate for a multi-instance production deployment; that would need a hosted database, production session store, and deployment-specific API configuration.
+This is a local, single-server prototype: no real pharmacy or rider is contacted, and no payment or notification is sent. Do not deploy it publicly as-is. A production service needs real rider authentication, a hosted database, production session storage, and deployment-specific API configuration.

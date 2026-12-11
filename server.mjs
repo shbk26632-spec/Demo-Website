@@ -7,7 +7,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createDemoAuditEvent, createInitialWorkflow, getDemoOtp } from './src/data/demoWorkflow.js'
-import { products } from './src/data/medicine.js'
+import { initialRiders, products, RIDER_DELIVERY_FEE } from './src/data/medicine.js'
 
 const root = path.dirname(fileURLToPath(import.meta.url))
 const dataDir = path.join(root, 'data')
@@ -66,9 +66,47 @@ const serviceZones = {
   'Main Market': 'main-market',
   'Liberty Market': 'liberty',
 }
+function findNearbyAvailableRiders(workflow, area) {
+  const zone = serviceZones[area]
+  return workflow.riders
+    .filter((rider) => rider.status === 'Available')
+    .map((rider) => ({
+      rider,
+      priority: rider.area === area ? 0 : serviceZones[rider.area] === zone ? 1 : 2,
+    }))
+    .sort((left, right) => left.priority - right.priority || left.rider.name.localeCompare(right.rider.name))
+    .map(({ rider }) => rider)
+}
 async function readProjects() { return JSON.parse(await fs.readFile(projectsPath, 'utf8')) }
 async function writeProjects(projects) { await fs.writeFile(projectsPath, JSON.stringify(projects, null, 2)) }
-async function readDemoWorkflow() { return JSON.parse(await fs.readFile(demoWorkflowPath, 'utf8')) }
+async function readDemoWorkflow() {
+  const workflow = JSON.parse(await fs.readFile(demoWorkflowPath, 'utf8'))
+  const seedRiders = new Map(initialRiders.map((rider) => [rider.id, rider]))
+  const riders = workflow.riders.map((rider) => {
+    const seed = seedRiders.get(rider.id)
+    if (!seed) throw new Error(`Missing payout configuration for rider ${rider.id}.`)
+    return {
+      ...rider,
+      deliveryFee: RIDER_DELIVERY_FEE,
+      earnings: Number.isFinite(rider.earnings) ? rider.earnings : seed.earnings,
+    }
+  })
+  const riderById = new Map(riders.map((rider) => [rider.id, rider]))
+  const orders = workflow.orders.map((order) => {
+    const assignedRider = order.riderId ? riderById.get(order.riderId) : riders.find((rider) => rider.name === order.rider)
+    const dispatchOffers = order.dispatchOffers === undefined && order.status === 'Awaiting rider'
+      ? findNearbyAvailableRiders({ riders }, order.area).map((rider) => ({ riderId: rider.id, status: 'Pending' }))
+      : order.dispatchOffers
+    return {
+      ...order,
+      deliveryFee: RIDER_DELIVERY_FEE,
+      ...(order.rider !== 'Not assigned' && assignedRider && { deliveryFee: assignedRider.deliveryFee }),
+      ...(order.rider !== 'Not assigned' && assignedRider && !Number.isFinite(order.riderPayout) && order.status === 'Delivered' && { riderPayout: RIDER_DELIVERY_FEE }),
+      ...(dispatchOffers !== undefined && { dispatchOffers }),
+    }
+  })
+  return { ...workflow, riders, orders }
+}
 async function writeDemoWorkflow(workflow) {
   const temporaryPath = `${demoWorkflowPath}.${crypto.randomUUID()}.tmp`
   try {
@@ -101,8 +139,16 @@ function httpError(status, message) {
 }
 
 function publicOrder(order) {
-  const { trackingToken, ...safeOrder } = order
+  const { trackingToken, bagNumber, dispatchOffers, ...safeOrder } = order
   return safeOrder
+}
+
+function adminOrder(order) {
+  return {
+    ...publicOrder(order),
+    dispatchOfferCount: order.dispatchOffers?.length || 0,
+    pendingRiderOffers: order.dispatchOffers?.filter((offer) => offer.status === 'Pending').length || 0,
+  }
 }
 
 function addWorkflowEvent(workflow, actor, action, type = 'Order') {
@@ -140,31 +186,63 @@ app.get('/api/demo/admin/workflow', requireAdmin, async (_request, response, nex
     await workflowQueue
     const workflow = await readDemoWorkflow()
     response.set('Cache-Control', 'no-store')
-    response.json({ ...workflow, orders: workflow.orders.map(publicOrder) })
+    response.json({ ...workflow, orders: workflow.orders.map(adminOrder) })
   } catch (error) { next(error) }
 })
-app.get('/api/demo/riders', async (request, response, next) => {
+app.get('/api/demo/rider-console', async (_request, response, next) => {
   try {
-    const area = request.query.area
-    if (!Object.prototype.hasOwnProperty.call(serviceZones, area)) return response.status(400).json({ error: 'Choose a supported Lahore delivery area.' })
     await workflowQueue
     const workflow = await readDemoWorkflow()
-    const riders = workflow.riders
-      .filter((rider) => rider.status === 'Available')
-      .map((rider) => ({
+    const riders = workflow.riders.map(({ id, name, area, status, rating, deliveries, earnings }) => ({
+      id, name, area, status, rating, deliveries, earnings,
+    }))
+    response.set('Cache-Control', 'no-store')
+    response.json({ riders })
+  } catch (error) { next(error) }
+})
+app.get('/api/demo/rider-console/:riderId', async (request, response, next) => {
+  try {
+    await workflowQueue
+    const workflow = await readDemoWorkflow()
+    const rider = workflow.riders.find((item) => item.id === request.params.riderId)
+    if (!rider) return response.status(404).json({ error: 'Rider profile not found.' })
+    const offers = workflow.orders
+      .filter((order) => order.status === 'Awaiting rider' && order.dispatchOffers?.some((offer) => offer.riderId === rider.id && offer.status === 'Pending'))
+      .map((order) => ({
+        id: order.id,
+        area: order.area,
+        pharmacy: order.pharmacy,
+        items: order.items,
+        itemDetails: order.itemDetails,
+        total: order.quotedTotal ?? order.total,
+        deliveryFee: RIDER_DELIVERY_FEE,
+      }))
+    const activeOrders = workflow.orders
+      .filter((order) => order.riderId === rider.id && ['Rider assigned', 'Picked up', 'On the way'].includes(order.status))
+      .map((order) => ({
+        id: order.id,
+        area: order.area,
+        pharmacy: order.pharmacy,
+        items: order.items,
+        status: order.status,
+        bagNumber: order.bagNumber,
+        deliveryFee: order.deliveryFee,
+      }))
+    response.set('Cache-Control', 'no-store')
+    response.json({
+      rider: {
         id: rider.id,
         name: rider.name,
         area: rider.area,
+        status: rider.status,
         rating: rider.rating,
-        availability: rider.area === area
-          ? 'In your area'
-          : serviceZones[rider.area] === serviceZones[area] ? 'Nearby zone' : 'Nearby service area',
-        priority: rider.area === area ? 0 : serviceZones[rider.area] === serviceZones[area] ? 1 : 2,
-      }))
-      .sort((left, right) => left.priority - right.priority || left.name.localeCompare(right.name))
-      .map(({ priority, ...rider }) => rider)
-    response.set('Cache-Control', 'no-store')
-    response.json({ riders })
+        deliveries: rider.deliveries,
+        earnings: rider.earnings,
+        deliveryFee: RIDER_DELIVERY_FEE,
+      },
+      offers,
+      activeOrders,
+    })
   } catch (error) { next(error) }
 })
 app.post('/api/demo/orders', async (request, response, next) => {
@@ -172,11 +250,9 @@ app.post('/api/demo/orders', async (request, response, next) => {
     const customer = typeof request.body?.customer === 'string' ? request.body.customer.trim().replace(/\s+/g, ' ') : ''
     const area = request.body?.area
     const allowedAreas = ['Gulberg III', 'Gulberg II', 'Main Market', 'Liberty Market']
-    const preferredRiderId = request.body?.preferredRiderId ?? ''
     const requestedItems = request.body?.items
     if (customer.length < 2 || customer.length > 60) return response.status(400).json({ error: 'Enter a name between 2 and 60 characters.' })
     if (!allowedAreas.includes(area)) return response.status(400).json({ error: 'Choose a supported Lahore delivery area.' })
-    if (typeof preferredRiderId !== 'string') return response.status(400).json({ error: 'Choose a valid preferred rider or continue without one.' })
     if (!Array.isArray(requestedItems) || requestedItems.length < 1 || requestedItems.length > 20) return response.status(400).json({ error: 'Add between 1 and 20 items to the request.' })
 
     const itemDetails = []
@@ -195,10 +271,6 @@ app.post('/api/demo/orders', async (request, response, next) => {
     const total = itemDetails.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0)
     const trackingToken = crypto.randomBytes(32).toString('base64url')
     const result = await mutateDemoWorkflow((workflow) => {
-      const preferredRider = preferredRiderId
-        ? workflow.riders.find((rider) => rider.id === preferredRiderId && rider.status === 'Available')
-        : null
-      if (preferredRiderId && !preferredRider) throw httpError(409, 'That rider is no longer available. Refresh nearby riders and choose again.')
       const id = `DD-${workflow.nextOrderNumber}`
       const order = {
         id,
@@ -208,8 +280,9 @@ app.post('/api/demo/orders', async (request, response, next) => {
         itemDetails,
         pharmacy: 'Awaiting confirmation',
         rider: 'Not assigned',
-        ...(preferredRider && { preferredRiderId: preferredRider.id, preferredRider: preferredRider.name }),
         total,
+        deliveryFee: RIDER_DELIVERY_FEE,
+        customerTotal: total + RIDER_DELIVERY_FEE,
         status: 'Awaiting pharmacy',
         time: new Intl.DateTimeFormat('en-PK', { hour: 'numeric', minute: '2-digit' }).format(new Date()),
         payment: 'Cash on delivery',
@@ -259,6 +332,89 @@ app.post('/api/demo/orders/:id/quote-response', async (request, response, next) 
     response.json(result)
   } catch (error) { next(error) }
 })
+app.post('/api/demo/rider-console/:riderId/orders/:orderId/actions', async (request, response, next) => {
+  try {
+    const { action, otp } = request.body || {}
+    const result = await mutateDemoWorkflow((workflow) => {
+      const rider = workflow.riders.find((item) => item.id === request.params.riderId)
+      const order = workflow.orders.find((item) => item.id === request.params.orderId)
+      if (!rider) throw httpError(404, 'Rider profile not found.')
+      if (!order) throw httpError(404, 'Delivery request not found.')
+
+      let updatedOrder
+      let updatedRiders = workflow.riders
+      let message
+      let type = 'Dispatch'
+
+      if (action === 'accept-offer') {
+        const offer = order.dispatchOffers?.find((item) => item.riderId === rider.id && item.status === 'Pending')
+        if (order.status !== 'Awaiting rider' || !offer || rider.status !== 'Available') {
+          throw httpError(409, 'This pickup offer is no longer available.')
+        }
+        updatedOrder = {
+          ...order,
+          rider: rider.name,
+          riderId: rider.id,
+          deliveryFee: RIDER_DELIVERY_FEE,
+          bagNumber: `BG-${crypto.randomInt(100000, 1000000)}`,
+          status: 'Rider assigned',
+          dispatchOffers: order.dispatchOffers.map((item) => ({
+            ...item,
+            status: item.riderId === rider.id ? 'Accepted' : item.status === 'Pending' ? 'Withdrawn' : item.status,
+          })),
+        }
+        updatedRiders = workflow.riders.map((item) => item.id === rider.id ? { ...item, status: 'Assigned' } : item)
+        message = `${rider.name} accepted delivery request · ${order.id}`
+      } else if (action === 'decline-offer') {
+        const offer = order.dispatchOffers?.find((item) => item.riderId === rider.id && item.status === 'Pending')
+        if (order.status !== 'Awaiting rider' || !offer || rider.status !== 'Available') {
+          throw httpError(409, 'This pickup offer is no longer available.')
+        }
+        updatedOrder = {
+          ...order,
+          dispatchOffers: order.dispatchOffers.map((item) => item.riderId === rider.id ? { ...item, status: 'Declined' } : item),
+        }
+        message = `${rider.name} declined delivery request · ${order.id}`
+      } else if (action === 'confirm-pickup' && order.status === 'Rider assigned' && order.riderId === rider.id) {
+        updatedOrder = { ...order, status: 'Picked up' }
+        updatedRiders = workflow.riders.map((item) => item.id === rider.id ? { ...item, status: 'On delivery' } : item)
+        message = `${rider.name} confirmed pharmacy pickup · ${order.id}`
+        type = 'Delivery'
+      } else if (action === 'start-delivery' && order.status === 'Picked up' && order.riderId === rider.id) {
+        updatedOrder = { ...order, status: 'On the way' }
+        message = `${rider.name} started delivery · ${order.id}`
+        type = 'Delivery'
+      } else if (action === 'complete-delivery') {
+        if (order.status !== 'On the way' || order.riderId !== rider.id) {
+          throw httpError(409, 'Only the assigned rider can complete this delivery.')
+        }
+        if (String(otp || '').trim() !== getDemoOtp(order)) throw httpError(400, 'The customer delivery code does not match.')
+        updatedOrder = { ...order, status: 'Delivered', riderPayout: RIDER_DELIVERY_FEE }
+        updatedRiders = workflow.riders.map((item) => item.id === rider.id
+          ? {
+            ...item,
+            status: 'Available',
+            deliveries: Number(item.deliveries || 0) + 1,
+            earnings: Number(item.earnings || 0) + RIDER_DELIVERY_FEE,
+          }
+          : item)
+        message = `${rider.name} completed delivery · ${order.id}; PKR ${RIDER_DELIVERY_FEE} payout credited`
+        type = 'Delivery'
+      } else {
+        throw httpError(409, 'That rider action is not available for the current delivery status.')
+      }
+
+      const next = {
+        ...workflow,
+        orders: workflow.orders.map((item) => item.id === order.id ? updatedOrder : item),
+        riders: updatedRiders,
+        auditEvents: addWorkflowEvent(workflow, rider.name, message, type),
+      }
+      return { workflow: next, result: orderResponse(updatedOrder, message) }
+    })
+    response.json(result)
+  } catch (error) { next(error) }
+})
 app.post('/api/demo/admin/orders/:id/actions', requireAdmin, async (request, response, next) => {
   try {
     const { action } = request.body || {}
@@ -268,6 +424,7 @@ app.post('/api/demo/admin/orders/:id/actions', requireAdmin, async (request, res
       let updatedOrder
       let updatedRiders = workflow.riders
       let message
+      let auditType = 'Order'
 
       if (action === 'confirm-pharmacy') {
         const pharmacy = workflow.pharmacies.find((item) => item.id === request.body?.pharmacyId && item.status === 'Verified')
@@ -278,14 +435,21 @@ app.post('/api/demo/admin/orders/:id/actions', requireAdmin, async (request, res
         updatedOrder = { ...order, pharmacy: pharmacy.name, pharmacyId: pharmacy.id, quotedTotal: quote, total: quote, status: 'Awaiting customer' }
         message = 'Pharmacy quote sent to customer.'
       } else if (action === 'ready-for-rider' && order.status === 'At pharmacy') {
-        updatedOrder = { ...order, status: 'Awaiting rider' }
-        message = 'Pharmacy marked the sealed order ready.'
-      } else if (action === 'assign-rider') {
-        const rider = workflow.riders.find((item) => item.id === request.body?.riderId && item.status === 'Available')
-        if (order.status !== 'Awaiting rider' || !rider) throw httpError(409, 'Choose an available rider for an order awaiting dispatch.')
-        updatedOrder = { ...order, rider: rider.name, riderId: rider.id, status: 'Rider assigned' }
-        updatedRiders = workflow.riders.map((item) => item.id === rider.id ? { ...item, status: 'Assigned' } : item)
-        message = `${rider.name} assigned to pickup.`
+        const dispatchOffers = findNearbyAvailableRiders(workflow, order.area).map((rider) => ({ riderId: rider.id, status: 'Pending' }))
+        updatedOrder = { ...order, status: 'Awaiting rider', dispatchOffers }
+        message = dispatchOffers.length
+          ? `Sealed order ready. Pickup request sent to ${dispatchOffers.length} nearby riders.`
+          : 'Sealed order ready, but no nearby riders are currently available.'
+        auditType = 'Dispatch'
+      } else if (action === 'retry-rider-dispatch' && order.status === 'Awaiting rider') {
+        if (order.dispatchOffers?.some((offer) => offer.status === 'Pending')) {
+          throw httpError(409, 'Nearby riders still have an open pickup request.')
+        }
+        const dispatchOffers = findNearbyAvailableRiders(workflow, order.area).map((rider) => ({ riderId: rider.id, status: 'Pending' }))
+        if (!dispatchOffers.length) throw httpError(409, 'No nearby riders are currently available.')
+        updatedOrder = { ...order, dispatchOffers }
+        message = `Pickup request sent to ${dispatchOffers.length} nearby riders.`
+        auditType = 'Dispatch'
       } else if (action === 'confirm-pickup' && order.status === 'Rider assigned') {
         updatedOrder = { ...order, status: 'Picked up' }
         updatedRiders = workflow.riders.map((item) => item.id === order.riderId ? { ...item, status: 'On delivery' } : item)
@@ -296,9 +460,14 @@ app.post('/api/demo/admin/orders/:id/actions', requireAdmin, async (request, res
       } else if (action === 'complete-delivery') {
         if (order.status !== 'On the way') throw httpError(409, 'Only an order on the way can be completed.')
         if (String(request.body?.otp || '').trim() !== getDemoOtp(order)) throw httpError(400, 'The customer delivery code does not match.')
-        updatedOrder = { ...order, status: 'Delivered' }
+        updatedOrder = { ...order, status: 'Delivered', riderPayout: RIDER_DELIVERY_FEE }
         updatedRiders = workflow.riders.map((item) => (order.riderId ? item.id === order.riderId : item.name === order.rider)
-          ? { ...item, status: 'Available', deliveries: Number(item.deliveries || 0) + 1 }
+          ? {
+            ...item,
+            status: 'Available',
+            deliveries: Number(item.deliveries || 0) + 1,
+            earnings: Number(item.earnings || 0) + RIDER_DELIVERY_FEE,
+          }
           : item)
         message = 'Delivery code verified and order delivered.'
       } else {
@@ -309,7 +478,7 @@ app.post('/api/demo/admin/orders/:id/actions', requireAdmin, async (request, res
         ...workflow,
         orders: workflow.orders.map((item) => item.id === order.id ? updatedOrder : item),
         riders: updatedRiders,
-        auditEvents: addWorkflowEvent(workflow, 'Operations team', `${message} · ${order.id}`),
+        auditEvents: addWorkflowEvent(workflow, auditType === 'Dispatch' ? 'Dispatch system' : 'Operations team', `${message} · ${order.id}`, auditType),
       }
       return { workflow: next, result: orderResponse(updatedOrder, message) }
     })

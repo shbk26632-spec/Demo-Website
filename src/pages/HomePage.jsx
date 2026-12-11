@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
-import { categories, medicineDirectory, nearbyPharmacies, products, sampleAvailabilityLabel } from '../data/medicine.js'
+import { useMemo, useState } from 'react'
+import { categories, medicineDirectory, nearbyPharmacies, products, sampleAvailabilityLabel, RIDER_DELIVERY_FEE } from '../data/medicine.js'
 import { demoOrderSteps, getDemoOtp, getOrderStepIndex } from '../data/demoWorkflow.js'
 import useCustomerOrders from '../hooks/useCustomerOrders.js'
-import { api } from '../lib/api.js'
 
 function Icon({ name, size = 20 }) {
   const paths = {
@@ -41,34 +40,8 @@ function ProductArtwork({ product }) {
 function RequestDrawer({ basket, onChange, onClose, onSubmit, sent, sentOrder, error, submitting }) {
   const [customerName, setCustomerName] = useState('')
   const [deliveryArea, setDeliveryArea] = useState('Gulberg III')
-  const [riderLookup, setRiderLookup] = useState({ loading: true, riders: [], error: '' })
-  const [preferredRiderId, setPreferredRiderId] = useState('')
-  const [riderChoiceConfirmed, setRiderChoiceConfirmed] = useState(false)
-  const [riderRefresh, setRiderRefresh] = useState(0)
   const items = Object.entries(basket).map(([id, quantity]) => ({ product: products.find((item) => item.id === id), quantity })).filter((item) => item.product)
   const total = items.reduce((sum, item) => sum + item.product.price * item.quantity, 0)
-
-  useEffect(() => {
-    let active = true
-    setRiderLookup((current) => ({ ...current, loading: true, error: '' }))
-    api(`/api/demo/riders?area=${encodeURIComponent(deliveryArea)}`)
-      .then(({ riders }) => {
-        if (active) setRiderLookup({ loading: false, riders, error: '' })
-      })
-      .catch((issue) => {
-        if (active) setRiderLookup({ loading: false, riders: [], error: issue.message })
-      })
-    return () => { active = false }
-  }, [deliveryArea, riderRefresh])
-
-  async function submitRequest(request) {
-    const result = await onSubmit(request)
-    if (result === 'rider-unavailable') {
-      setPreferredRiderId('')
-      setRiderChoiceConfirmed(false)
-      setRiderRefresh((current) => current + 1)
-    }
-  }
 
   return (
     <div className="drawer-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
@@ -79,13 +52,13 @@ function RequestDrawer({ basket, onChange, onClose, onSubmit, sent, sentOrder, e
             <span className="success-check"><Icon name="check" size={26} /></span>
             <h3>Demo request placed</h3>
             {sentOrder && <><p className="request-order-id">{sentOrder.id} <span>·</span> {sentOrder.status}</p><p>Follow this demo order’s live progress in the tracking panel on this page.</p></>}
-            {sentOrder?.preferredRider && <p className="request-rider-confirmation">Preferred rider saved: <strong>{sentOrder.preferredRider}</strong>. Final assignment happens when the pharmacy has prepared the order.</p>}
-            <p className="request-disclaimer">Demo only: rider availability is illustrative; no pharmacy or rider is contacted and no payment is taken.</p>
+            {sentOrder && <p className="request-rider-confirmation">Delivery fee {formatPrice(sentOrder.deliveryFee)} · estimated total {formatPrice(sentOrder.customerTotal)}. After the pharmacy prepares your sealed order, nearby riders will receive the request; the first rider to accept will be assigned.</p>}
+            <p className="request-disclaimer">Demo only: rider matching and payment are illustrative; no live pharmacy or rider is contacted and no payment is taken.</p>
             <button className="button button-dark button-wide" onClick={onClose}>Got it</button>
           </div>
         ) : (
           <>
-            <p className="drawer-description">Review your items, then we’ll check available demo riders serving your delivery area. You can save a rider preference before placing the request.</p>
+            <p className="drawer-description">Review your items and delivery area. Once the pharmacy confirms and prepares the order, DawaCare will offer the pickup to nearby available demo riders.</p>
             <div className="request-items">
               {items.map(({ product, quantity }) => (
                 <article className="request-item" key={product.id}>
@@ -95,24 +68,23 @@ function RequestDrawer({ basket, onChange, onClose, onSubmit, sent, sentOrder, e
                 </article>
               ))}
             </div>
-            <div className="request-total"><span>Indicative items total</span><strong>{formatPrice(total)}</strong></div>
             <section className="rider-match-panel" aria-live="polite" aria-label="Nearby demo rider availability">
-              <div className="rider-match-heading"><span className="rider-match-icon"><Icon name="pin" size={18} /></span><div><p className="shop-eyebrow">DELIVERY MATCH · DEMO</p><h3>Riders serving {deliveryArea}</h3></div><button className="rider-refresh-button" type="button" onClick={() => setRiderRefresh((current) => current + 1)} disabled={riderLookup.loading} aria-label="Refresh rider availability">↻</button></div>
-              <p className="rider-match-note">Checking current sample availability. Rider matches use service areas, not live GPS.</p>
-              {riderLookup.loading ? <p className="rider-match-state"><span className="rider-search-pulse" /> Checking nearby demo riders…</p> : riderLookup.error ? <div className="rider-match-state rider-match-error"><span>{riderLookup.error}</span><button type="button" onClick={() => setRiderRefresh((current) => current + 1)}>Retry check</button><button type="button" onClick={() => { setPreferredRiderId(''); setRiderChoiceConfirmed(true) }}>Continue without a preference</button></div> : riderLookup.riders.length ? (
-                <>
-                  <div className="rider-match-list">{riderLookup.riders.map((rider) => <button className={`rider-match-option${preferredRiderId === rider.id ? ' rider-match-selected' : ''}`} type="button" key={rider.id} aria-pressed={preferredRiderId === rider.id} onClick={() => { setPreferredRiderId(rider.id); setRiderChoiceConfirmed(true) }}><span className="rider-avatar">{rider.name.split(' ').map((part) => part[0]).join('')}</span><span className="rider-option-info"><strong>{rider.name}</strong><small>{rider.area} · {rider.availability}</small></span><span className="rider-option-rating">★ {rider.rating}</span><span className="rider-option-check"><Icon name="check" size={15} /></span></button>)}</div>
-                  <button className={`rider-skip-button${riderChoiceConfirmed && !preferredRiderId ? ' rider-skip-selected' : ''}`} type="button" onClick={() => { setPreferredRiderId(''); setRiderChoiceConfirmed(true) }}>I’ll choose a rider later</button>
-                </>
-              ) : <div className="rider-match-state"><span>No demo riders are available right now.</span><button type="button" onClick={() => { setPreferredRiderId(''); setRiderChoiceConfirmed(true) }}>Continue without a preference</button></div>}
-              {preferredRiderId && riderChoiceConfirmed && <p className="rider-preference-note">Preference saved for dispatch after pharmacy confirmation. It is not a confirmed rider booking.</p>}
+              <div className="rider-match-heading"><span className="rider-match-icon"><Icon name="pin" size={18} /></span><div><p className="shop-eyebrow">AUTOMATIC RIDER DISPATCH</p><h3>We’ll find the nearest rider</h3></div><span className="rider-auto-badge">AUTO</span></div>
+              <p className="rider-match-note">After the pharmacy confirms and seals your order, the platform will notify available riders serving {deliveryArea}. The first rider to accept gets the pickup.</p>
+              <div className="rider-dispatch-steps"><span><b>01</b> Pharmacy packs</span><span><b>02</b> Nearby riders notified</span><span><b>03</b> First acceptance wins</span></div>
             </section>
-            <form className="request-checkout" onSubmit={(event) => { event.preventDefault(); submitRequest({ customerName, deliveryArea, preferredRiderId }) }}>
+            <div className="delivery-cost-summary">
+              <div><span>Medicine estimate</span><strong>{formatPrice(total)}</strong></div>
+              <div><span>Rider delivery fee</span><strong>{formatPrice(RIDER_DELIVERY_FEE)}</strong></div>
+              <div className="delivery-cost-total"><span>Estimated cash-on-delivery total</span><strong>{formatPrice(total + RIDER_DELIVERY_FEE)}</strong></div>
+              <p>Fixed demo delivery fee. Final medicine price is confirmed by the pharmacy before you accept.</p>
+            </div>
+            <form className="request-checkout" onSubmit={(event) => { event.preventDefault(); onSubmit({ customerName, deliveryArea }) }}>
               <label className="request-field"><span>Your name</span><input value={customerName} onChange={(event) => setCustomerName(event.target.value)} placeholder="Name for this demo order" required maxLength={60} /></label>
-              <label className="request-field"><span>Delivery area</span><select value={deliveryArea} onChange={(event) => { setDeliveryArea(event.target.value); setPreferredRiderId(''); setRiderChoiceConfirmed(false) }}><option>Gulberg III</option><option>Gulberg II</option><option>Main Market</option><option>Liberty Market</option></select></label>
+              <label className="request-field"><span>Delivery area</span><select value={deliveryArea} onChange={(event) => setDeliveryArea(event.target.value)}><option>Gulberg III</option><option>Gulberg II</option><option>Main Market</option><option>Liberty Market</option></select></label>
               {error && <p className="ops-workflow-error" role="alert">{error}</p>}
-              <p className="request-disclaimer">Cash on delivery · illustrative workflow only · the pharmacy confirms stock and price before fulfilment.</p>
-              <button className="button button-dark button-wide" disabled={!items.length || submitting || riderLookup.loading || !riderChoiceConfirmed} type="submit">{submitting ? 'Placing request…' : 'Place demo order'} <Icon name="arrow" size={18} /></button>
+              <p className="request-disclaimer">Cash on delivery · illustrative workflow only · no live pharmacy, rider request, or payment is sent.</p>
+              <button className="button button-dark button-wide" disabled={!items.length || submitting} type="submit">{submitting ? 'Placing request…' : 'Place demo order'} <Icon name="arrow" size={18} /></button>
             </form>
           </>
         )}
@@ -140,15 +112,17 @@ function CustomerOrders({ orders, onAcceptQuote, onDeclineQuote, error }) {
     {error && <p className="customer-orders-error" role="alert">{error}</p>}
     <div className="customer-orders-list">{orders.map((order) => {
       const statusClass = order.status.toLowerCase().replace(/\s+/g, '-')
+      const medicineTotal = order.quotedTotal ?? order.total
+      const deliveryFee = order.deliveryFee ?? order.preferredRiderFee
       return <article className="customer-order-card" key={order.id}>
-        <div className="customer-order-card-top"><div><span className="customer-order-id">{order.id}</span><span className={`customer-order-status status-${statusClass}`}><i />{order.status}</span></div><strong>{formatPrice(order.quotedTotal ?? order.total)}</strong></div>
+        <div className="customer-order-card-top"><div><span className="customer-order-id">{order.id}</span><span className={`customer-order-status status-${statusClass}`}><i />{order.status}</span></div><span className="customer-order-total"><small>ESTIMATED TOTAL</small><strong>{formatPrice(medicineTotal + (deliveryFee || 0))}</strong></span></div>
         <p className="customer-order-summary">{order.itemDetails?.map((item) => `${item.quantity} × ${item.name}`).join(', ') || order.items} · {order.area} · {order.pharmacy}</p>
+        <div className="customer-price-breakdown"><span>Pharmacy quote <strong>{formatPrice(medicineTotal)}</strong></span><span>Rider fee <strong>{deliveryFee === undefined ? 'Confirmed at assignment' : `${formatPrice(deliveryFee)} · ${order.deliveryFee === undefined ? 'estimate' : 'confirmed'}`}</strong></span></div>
         <OrderProgress status={order.status} />
         {order.status === 'Awaiting customer' && <div className="customer-quote-action"><p><strong>{order.pharmacy}</strong> confirmed availability at <b>{formatPrice(order.quotedTotal ?? order.total)}</b>. Accept to send it to the pharmacy for packing.</p><div><button className="button button-dark" onClick={() => onAcceptQuote(order.id)}>Accept quote</button><button className="customer-decline-button" onClick={() => onDeclineQuote(order.id)}>Decline</button></div></div>}
-        {order.preferredRider && order.rider === 'Not assigned' && <p className="customer-rider-line">Your rider preference <strong>{order.preferredRider}</strong> <span>· assignment follows pharmacy preparation</span></p>}
+        {order.rider !== 'Not assigned' && <p className="customer-rider-line">Delivery partner <strong>{order.rider}</strong></p>}
         {['Rider assigned', 'Picked up', 'On the way'].includes(order.status) && <p className="customer-delivery-code">Demo delivery code <strong>{getDemoOtp(order)}</strong><span>Share with the rider at handoff.</span></p>}
         {order.status === 'Cancelled' && <p className="customer-cancelled-note">This demo quote was declined. No payment or delivery was created.</p>}
-        {order.rider !== 'Not assigned' && <p className="customer-rider-line">Delivery partner <strong>{order.rider}</strong></p>}
       </article>
     })}</div>
   </section>
@@ -212,19 +186,17 @@ export default function HomePage() {
     setDrawerOpen(true)
   }
 
-  async function placeDemoOrder({ customerName, deliveryArea, preferredRiderId }) {
+  async function placeDemoOrder({ customerName, deliveryArea }) {
     setRequestError('')
     setSubmittingRequest(true)
     try {
       const items = Object.entries(basket).map(([id, quantity]) => ({ id, quantity }))
-      const order = await createOrder({ customer: customerName, area: deliveryArea, items, preferredRiderId })
+      const order = await createOrder({ customer: customerName, area: deliveryArea, items })
       setCreatedOrderId(order.id)
       setBasket({})
       setRequestSent(true)
-      return true
     } catch (issue) {
       setRequestError(issue.message)
-      if (issue.status === 409 && preferredRiderId) return 'rider-unavailable'
     } finally {
       setSubmittingRequest(false)
     }
@@ -367,8 +339,8 @@ export default function HomePage() {
           <p className="how-intro">No guessing about stock. Your request goes to nearby pharmacies, and they confirm availability and price before you decide.</p>
           <div className="steps-list">
             <article><span>01</span><div><h3>Tell us what you need</h3><p>Browse essentials or share an item request. Prescription fulfilment is outside this initial launch.</p></div><b>↗</b></article>
-            <article><span>02</span><div><h3>Compare confirmed offers</h3><p>Nearby licensed pharmacies respond with what’s available and the price.</p></div><b>↗</b></article>
-            <article><span>03</span><div><h3>Choose, then receive</h3><p>Select an offer and a registered rider delivers the pharmacy-sealed order.</p></div><b>↗</b></article>
+            <article><span>02</span><div><h3>Confirm the pharmacy quote</h3><p>A verified pharmacy confirms availability and price. Accept the quote before packing begins.</p></div><b>↗</b></article>
+            <article><span>03</span><div><h3>Track the sealed handoff</h3><p>When the pharmacy is ready, nearby riders get the pickup request. The first to accept delivers your order.</p></div><b>↗</b></article>
           </div>
           <p className="cash-note"><span>PKR</span> Cash on delivery in the initial service area</p>
         </div>
@@ -385,7 +357,7 @@ export default function HomePage() {
       </section>
 
       <footer className="shop-footer">
-        <div className="footer-main"><a className="shop-brand footer-brand" href="#home" aria-label="DawaCare home"><span className="brand-logo-frame"><img className="brand-logo" src="/dawacare-logo%20(1).png" alt="" /></span></a><p>Good care begins close to home.<br />Made with care in Lahore.</p><a className="admin-link" href="/admin.html">Operations preview <span>↗</span></a></div>
+        <div className="footer-main"><a className="shop-brand footer-brand" href="#home" aria-label="DawaCare home"><span className="brand-logo-frame"><img className="brand-logo" src="/dawacare-logo%20(1).png" alt="" /></span></a><p>Good care begins close to home.<br />Made with care in Lahore.</p><a className="admin-link" href="/admin.html">Operations preview <span>↗</span></a><a className="admin-link" href="/rider.html">Rider demo <span>↗</span></a></div>
         <div className="footer-bottom"><span>© 2025 DAWACARE · CONCEPT PREVIEW</span><span>ILLUSTRATIVE CATALOGUE · NOT LIVE PHARMACY AVAILABILITY</span><a href="#home">BACK TO TOP ↑</a></div>
       </footer>
 

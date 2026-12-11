@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { demoOrderSteps, getDemoOtp, getOrderStepIndex } from '../data/demoWorkflow.js'
+import { demoOrderSteps, getOrderStepIndex } from '../data/demoWorkflow.js'
+import { RIDER_DELIVERY_FEE } from '../data/medicine.js'
 import { api } from '../lib/api.js'
 import useDemoWorkflow from '../hooks/useDemoWorkflow.js'
 
@@ -12,7 +13,7 @@ const navigation = [
   { id: 'audit', label: 'Audit trail', icon: '◷' },
 ]
 
-const money = (amount) => `Rs ${amount.toLocaleString('en-PK')}`
+const money = (amount) => `Rs ${Number(amount || 0).toLocaleString('en-PK')}`
 
 function Status({ children }) {
   const tone = children.toLowerCase().replace(/\s+/g, '-')
@@ -68,7 +69,7 @@ function OperationsLogin({ onLogin, initialError = '' }) {
 
 function OrdersTable({ orders, onManage, search }) {
   const filtered = orders.filter((order) => `${order.id} ${order.customer} ${order.pharmacy} ${order.area} ${order.status}`.toLowerCase().includes(search.toLowerCase()))
-  return <div className="ops-table-wrap"><table className="ops-table"><thead><tr><th>ORDER</th><th>CUSTOMER</th><th>PHARMACY</th><th>AMOUNT</th><th>STATUS</th><th>TIME</th><th /></tr></thead><tbody>{filtered.map((order) => <tr key={order.id}><td><strong className="table-id">{order.id}</strong><small>{order.items} · {order.area}</small></td><td>{order.customer}<small>{order.payment}</small></td><td>{order.pharmacy}<small>{order.rider}</small></td><td className="amount-cell">{money(order.quotedTotal ?? order.total)}</td><td><Status>{order.status}</Status></td><td className="time-cell">{order.time}</td><td><button className="row-action" onClick={() => onManage(order.id)}>{order.status === 'Delivered' || order.status === 'Cancelled' ? 'Details' : 'Manage'}</button></td></tr>)}</tbody></table>{filtered.length === 0 && <div className="table-empty">No sample orders match your search.</div>}</div>
+  return <div className="ops-table-wrap"><table className="ops-table"><thead><tr><th>ORDER</th><th>CUSTOMER</th><th>PHARMACY</th><th>AMOUNT</th><th>STATUS</th><th>TIME</th><th /></tr></thead><tbody>{filtered.map((order) => <tr key={order.id}><td><strong className="table-id">{order.id}</strong><small>{order.items} · {order.area}</small></td><td>{order.customer}<small>{order.payment}</small></td><td>{order.pharmacy}<small>{order.rider}</small></td><td className="amount-cell">{money((order.quotedTotal ?? order.total) + (order.deliveryFee ?? RIDER_DELIVERY_FEE))}<small>incl. delivery</small></td><td><Status>{order.status}</Status></td><td className="time-cell">{order.time}</td><td><button className="row-action" onClick={() => onManage(order.id)}>{order.status === 'Delivered' || order.status === 'Cancelled' ? 'Details' : 'Manage'}</button></td></tr>)}</tbody></table>{filtered.length === 0 && <div className="table-empty">No sample orders match your search.</div>}</div>
 }
 
 function OrderProgress({ status }) {
@@ -82,25 +83,13 @@ function OrderProgress({ status }) {
   </div>
 }
 
-function OrderWorkflowDrawer({ order, pharmacies, riders, onClose, onConfirmPharmacy, onReadyForRider, onAssignRider, onConfirmPickup, onStartDelivery, onCompleteDelivery }) {
+function OrderWorkflowDrawer({ order, pharmacies, onClose, onConfirmPharmacy, onReadyForRider, onRetryDispatch }) {
   const verifiedPharmacies = pharmacies.filter((pharmacy) => pharmacy.status === 'Verified')
-  const availableRiders = riders.filter((rider) => rider.status === 'Available')
   const [pharmacyId, setPharmacyId] = useState(order.pharmacyId || verifiedPharmacies[0]?.id || '')
   const [quote, setQuote] = useState(String(order.quotedTotal ?? order.total))
-  const preferredRiderIsAvailable = availableRiders.some((rider) => rider.id === order.preferredRiderId)
-  const [riderId, setRiderId] = useState(preferredRiderIsAvailable ? order.preferredRiderId : availableRiders[0]?.id || '')
-  const [otp, setOtp] = useState('')
-  const [otpError, setOtpError] = useState('')
   const itemDetails = order.itemDetails || []
-
-  function verifyDeliveryCode() {
-    if (otp.trim() !== getDemoOtp(order)) {
-      setOtpError('That code does not match the customer demo code.')
-      return
-    }
-    setOtpError('')
-    onCompleteDelivery(order.id, otp.trim())
-  }
+  const pharmacyTotal = order.quotedTotal ?? order.total
+  const deliveryFee = order.deliveryFee ?? RIDER_DELIVERY_FEE
 
   return <div className="ops-order-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
     <aside className="ops-order-drawer" role="dialog" aria-modal="true" aria-labelledby="order-drawer-title">
@@ -109,20 +98,22 @@ function OrderWorkflowDrawer({ order, pharmacies, riders, onClose, onConfirmPhar
       <OrderProgress status={order.status} />
       <section className="ops-order-section"><p className="ops-eyebrow">CUSTOMER &amp; REQUEST</p><div className="ops-order-customer"><strong>{order.customer}</strong><span>{order.items} · {order.payment}</span></div>
         {itemDetails.length ? <div className="ops-order-items">{itemDetails.map((item) => <div key={item.name}><span>{item.quantity} × {item.name}</span><strong>{money(item.quantity * item.unitPrice)}</strong></div>)}</div> : <p className="ops-order-muted">Sample order contents are summarised as {order.items}.</p>}
-        <div className="ops-order-total"><span>{order.quotedTotal ? 'Confirmed quote' : 'Indicative total'}</span><strong>{money(order.quotedTotal ?? order.total)}</strong></div>
+        <div className="ops-order-total"><span>{order.quotedTotal ? 'Confirmed pharmacy quote' : 'Indicative medicine total'}</span><strong>{money(pharmacyTotal)}</strong></div>
+        <div className="ops-order-total"><span>Customer delivery fee</span><strong>{money(deliveryFee)}</strong></div>
+        <div className="ops-order-total ops-order-grand-total"><span>Estimated customer total</span><strong>{money(pharmacyTotal + deliveryFee)}</strong></div>
       </section>
       <section className="ops-order-action">
         {order.status === 'Awaiting pharmacy' && <><p className="ops-eyebrow">1 · CONFIRM AVAILABILITY</p><p>Select a verified pharmacy and confirm the final demo price. The customer must accept the quote before fulfilment.</p><label className="ops-workflow-field"><span>Verified pharmacy</span><select value={pharmacyId} onChange={(event) => setPharmacyId(event.target.value)}>{verifiedPharmacies.map((pharmacy) => <option value={pharmacy.id} key={pharmacy.id}>{pharmacy.name} · {pharmacy.area}</option>)}</select></label><label className="ops-workflow-field"><span>Confirmed price (Rs)</span><input type="number" min="1" step="1" value={quote} onChange={(event) => setQuote(event.target.value)} /></label><button className="ops-primary-button ops-workflow-button" disabled={!pharmacyId || Number(quote) <= 0} onClick={() => onConfirmPharmacy(order.id, pharmacyId, Number(quote))}>Send quote to customer <span>→</span></button></>}
         {order.status === 'Awaiting customer' && <div className="ops-workflow-wait"><p className="ops-eyebrow">2 · CUSTOMER DECISION</p><strong>Quote sent to {order.customer}</strong><span>They can accept or decline it from the customer storefront. The order cannot be dispatched until accepted.</span></div>}
         {order.status === 'At pharmacy' && <><p className="ops-eyebrow">3 · PHARMACY PREPARATION</p><p>{order.pharmacy} has the accepted request. Mark it ready once the sealed bag is prepared.</p><button className="ops-primary-button ops-workflow-button" onClick={() => onReadyForRider(order.id)}>Mark ready for rider <span>→</span></button></>}
-        {order.status === 'Awaiting rider' && <><p className="ops-eyebrow">4 · ASSIGN A RIDER</p><p>Choose an available rider to collect the sealed order from {order.pharmacy}.{order.preferredRider ? ` Customer preference: ${order.preferredRider}${preferredRiderIsAvailable ? ' (available)' : ' (no longer available)'}.` : ''}</p><label className="ops-workflow-field"><span>Available rider</span><select value={riderId} onChange={(event) => setRiderId(event.target.value)}><option value="">Select a rider</option>{availableRiders.map((rider) => <option value={rider.id} key={rider.id}>{rider.name} · {rider.area}{rider.id === order.preferredRiderId ? ' · customer preference' : ''}</option>)}</select></label>{availableRiders.length ? <button className="ops-primary-button ops-workflow-button" disabled={!riderId} onClick={() => onAssignRider(order.id, riderId)}>Assign rider <span>→</span></button> : <p className="ops-workflow-warning">No riders are available. Update a rider’s availability in the Riders section.</p>}</>}
-        {order.status === 'Rider assigned' && <><p className="ops-eyebrow">5 · RIDER PICKUP</p><p><strong>{order.rider}</strong> is assigned. Confirm when the pharmacy hands over the sealed bag.</p><button className="ops-primary-button ops-workflow-button" onClick={() => onConfirmPickup(order.id)}>Confirm pharmacy pickup <span>→</span></button></>}
-        {order.status === 'Picked up' && <><p className="ops-eyebrow">6 · DELIVERY JOURNEY</p><p>{order.rider} has collected the sealed bag. Start the delivery journey when they leave the pharmacy.</p><button className="ops-primary-button ops-workflow-button" onClick={() => onStartDelivery(order.id)}>Start delivery <span>→</span></button></>}
-        {order.status === 'On the way' && <><p className="ops-eyebrow">7 · DELIVERY HANDOFF</p><p>Ask the customer for the demo code shown in their order tracker. The order is complete only after the code matches.</p><label className="ops-workflow-field"><span>Customer delivery code</span><input value={otp} onChange={(event) => { setOtp(event.target.value); setOtpError('') }} inputMode="numeric" autoComplete="one-time-code" maxLength={4} placeholder="Enter 4-digit code" /></label>{otpError && <p className="ops-workflow-error" role="alert">{otpError}</p>}<button className="ops-primary-button ops-workflow-button" disabled={otp.length !== 4} onClick={verifyDeliveryCode}>Verify &amp; complete order <span>✓</span></button></>}
+        {order.status === 'Awaiting rider' && <div className="ops-workflow-wait"><p className="ops-eyebrow">4 · RIDER DISPATCH</p><strong>{order.pendingRiderOffers ? `Request sent to ${order.pendingRiderOffers} nearby rider${order.pendingRiderOffers === 1 ? '' : 's'}` : 'No open rider offers'}</strong><span>{order.pendingRiderOffers ? 'The first available rider to accept gets the pickup. Follow acceptance in the rider demo console.' : 'No rider has an open offer. Retry the nearby dispatch when a rider becomes available.'}</span>{order.pendingRiderOffers ? <a className="ops-rider-console-link" href="/rider.html">Open rider demo console ↗</a> : <button className="ops-primary-button ops-workflow-button" onClick={() => onRetryDispatch(order.id)}>Retry nearby dispatch <span>→</span></button>}</div>}
+        {order.status === 'Rider assigned' && <div className="ops-workflow-wait"><p className="ops-eyebrow">5 · RIDER ACCEPTED</p><strong>{order.rider} accepted the pickup</strong><span>The private bag reference is available only in the assigned rider’s demo console. The rider confirms pickup and delivery there.</span><a className="ops-rider-console-link" href="/rider.html">Open rider demo console ↗</a></div>}
+        {order.status === 'Picked up' && <div className="ops-workflow-wait"><p className="ops-eyebrow">6 · RIDER PICKUP</p><strong>{order.rider} collected the sealed order</strong><span>Delivery progress is being managed in the rider console.</span></div>}
+        {order.status === 'On the way' && <div className="ops-workflow-wait"><p className="ops-eyebrow">7 · DELIVERY JOURNEY</p><strong>{order.rider} is on the way</strong><span>The customer handoff code is verified by the assigned rider at delivery.</span></div>}
         {order.status === 'Delivered' && <div className="ops-workflow-complete"><span>✓</span><strong>Order delivered</strong><small>Customer handoff code verified. The demo rider is available again.</small></div>}
         {order.status === 'Cancelled' && <div className="ops-workflow-wait"><p className="ops-eyebrow">QUOTE DECLINED</p><strong>Request closed</strong><span>The customer declined the pharmacy quote. No delivery was created.</span></div>}
       </section>
-      <p className="ops-order-demo-note">Demo workflow only · no live pharmacy, rider location, payment, or customer notification.</p>
+      <p className="ops-order-demo-note">Demo workflow only · nearest riders are selected by service area, not live GPS. Rider bag references are hidden from customer and operations views.</p>
     </aside>
   </div>
 }
@@ -156,7 +147,7 @@ function AdminPage() {
 
   const attentionCount = pharmacies.filter((item) => item.status !== 'Verified').length
   const openCases = cases.filter((item) => item.status !== 'Resolved').length
-  const todayTotal = useMemo(() => orders.filter((order) => order.status === 'Delivered').reduce((total, order) => total + order.total, 0), [orders])
+  const todayTotal = useMemo(() => orders.filter((order) => order.status === 'Delivered').reduce((total, order) => total + order.total + (order.deliveryFee ?? RIDER_DELIVERY_FEE), 0), [orders])
   const deliveredCount = orders.filter((order) => order.status === 'Delivered').length
   const deliveryRate = orders.length ? Math.round((deliveredCount / orders.length) * 100) : 0
   const orderFlow = [
@@ -195,20 +186,8 @@ function AdminPage() {
     postAdminAction(`/api/demo/admin/orders/${encodeURIComponent(id)}/actions`, { action: 'ready-for-rider' }, `${id}: ready for dispatch.`)
   }
 
-  function assignRider(id, riderId) {
-    postAdminAction(`/api/demo/admin/orders/${encodeURIComponent(id)}/actions`, { action: 'assign-rider', riderId }, `${id}: rider assigned.`)
-  }
-
-  function confirmPickup(id) {
-    postAdminAction(`/api/demo/admin/orders/${encodeURIComponent(id)}/actions`, { action: 'confirm-pickup' }, `${id}: pickup confirmed.`)
-  }
-
-  function startDelivery(id) {
-    postAdminAction(`/api/demo/admin/orders/${encodeURIComponent(id)}/actions`, { action: 'start-delivery' }, `${id}: delivery started.`)
-  }
-
-  function completeDelivery(id, otp) {
-    postAdminAction(`/api/demo/admin/orders/${encodeURIComponent(id)}/actions`, { action: 'complete-delivery', otp }, `${id}: delivery completed.`)
+  function retryRiderDispatch(id) {
+    postAdminAction(`/api/demo/admin/orders/${encodeURIComponent(id)}/actions`, { action: 'retry-rider-dispatch' }, `${id}: nearby riders notified.`)
   }
 
   function verifyPharmacy(id) {
@@ -283,7 +262,7 @@ function AdminPage() {
 
           {active === 'pharmacies' && <><PageHeader eyebrow="PARTNER NETWORK" title="Pharmacy partners." description="Review sample partner records and keep licence dates on your radar." action={<span className="ops-demo-tag">LICENCE TRACKING</span>} /><div className="partner-stats"><div><span>All partners</span><strong>{pharmacies.length.toString().padStart(2, '0')}</strong></div><div><span>Needs review</span><strong className="stat-warning">{attentionCount.toString().padStart(2, '0')}</strong></div><div><span>Verified in sample</span><strong>{pharmacies.filter((item) => item.status === 'Verified').length.toString().padStart(2, '0')}</strong></div><p>Verify documentation and expiry dates before any real pharmacy is made available to customers.</p></div><div className="ops-panel full-panel"><div className="panel-heading panel-heading-spaced"><div><p className="ops-eyebrow">GULBERG · LAHORE</p><h2>Partner directory</h2></div><label className="ops-search"><span>⌕</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search pharmacy" /></label></div><PharmaciesTable pharmacies={pharmacies} onVerify={verifyPharmacy} search={search} /></div></>}
 
-          {active === 'riders' && <><PageHeader eyebrow="DELIVERY NETWORK" title="Rider roster." description="A quick view of sample availability and delivery activity." action={<span className="ops-demo-tag">REGISTERED RIDERS</span>} /><div className="rider-overview"><div className="rider-map"><span className="rider-map-label">SERVICE AREA / GULBERG</span><div className="rider-map-grid" /><div className="rider-hub hub-one">+</div><div className="rider-hub hub-two">+</div><div className="rider-hub hub-three">+</div><div className="rider-route" /><div className="rider-location">●</div><div className="rider-map-caption">LOCAL DELIVERY NETWORK · SAMPLE VIEW</div></div><div className="rider-availability"><p className="ops-eyebrow">SHIFT SNAPSHOT</p><h2>On the move.</h2><div><span>On delivery</span><strong>{riders.filter((rider) => rider.status === 'On delivery').length}</strong></div><div><span>Assigned to pickup</span><strong>{riders.filter((rider) => rider.status === 'Assigned').length}</strong></div><div><span>Available nearby</span><strong>{riders.filter((rider) => rider.status === 'Available').length}</strong></div><div><span>Offline</span><strong>{riders.filter((rider) => rider.status === 'Offline').length}</strong></div><small>Sample information only. No live location is shown.</small></div></div><div className="ops-panel full-panel"><div className="panel-heading"><div><p className="ops-eyebrow">TEAM DIRECTORY</p><h2>Registered riders</h2></div></div><div className="rider-list">{riders.map((rider, index) => <article key={rider.id} className="rider-row"><span className={`rider-avatar rider-tone-${index % 4}`}>{rider.name.split(' ').map((part) => part[0]).join('')}</span><div className="rider-name"><strong>{rider.name}</strong><small>{rider.id} · {rider.area}</small></div><span className="rider-deliveries">{rider.deliveries} <small>DELIVERIES</small></span><span className="rider-rating">★ {rider.rating}</span><Status>{rider.status}</Status><button className="row-action" onClick={() => toggleRider(rider.id)} disabled={['Assigned', 'On delivery'].includes(rider.status)}>{rider.status === 'Offline' ? 'Set available' : rider.status === 'Available' ? 'Set offline' : rider.status}</button></article>)}</div></div></>}
+          {active === 'riders' && <><PageHeader eyebrow="DELIVERY NETWORK" title="Rider roster." description="A quick view of sample availability, delivery activity, and fixed per-order payouts." action={<a className="ops-demo-tag" href="/rider.html">OPEN RIDER CONSOLE ↗</a>} /><div className="rider-overview"><div className="rider-map"><span className="rider-map-label">SERVICE AREA / GULBERG</span><div className="rider-map-grid" /><div className="rider-hub hub-one">+</div><div className="rider-hub hub-two">+</div><div className="rider-hub hub-three">+</div><div className="rider-route" /><div className="rider-location">●</div><div className="rider-map-caption">LOCAL DELIVERY NETWORK · SAMPLE VIEW</div></div><div className="rider-availability"><p className="ops-eyebrow">SHIFT SNAPSHOT</p><h2>On the move.</h2><div><span>On delivery</span><strong>{riders.filter((rider) => rider.status === 'On delivery').length}</strong></div><div><span>Assigned to pickup</span><strong>{riders.filter((rider) => rider.status === 'Assigned').length}</strong></div><div><span>Available nearby</span><strong>{riders.filter((rider) => rider.status === 'Available').length}</strong></div><div><span>Offline</span><strong>{riders.filter((rider) => rider.status === 'Offline').length}</strong></div><small>PKR 150 payout per completed order. Sample information only; no live location is shown.</small></div></div><div className="ops-panel full-panel"><div className="panel-heading"><div><p className="ops-eyebrow">TEAM DIRECTORY</p><h2>Registered riders</h2></div></div><div className="rider-list">{riders.map((rider, index) => <article key={rider.id} className="rider-row"><span className={`rider-avatar rider-tone-${index % 4}`}>{rider.name.split(' ').map((part) => part[0]).join('')}</span><div className="rider-name"><strong>{rider.name}</strong><small>{rider.id} · {rider.area} · Rs {RIDER_DELIVERY_FEE}/delivery</small></div><span className="rider-deliveries">{rider.deliveries} <small>DELIVERIES</small></span><span className="rider-rating">★ {rider.rating}</span><Status>{rider.status}</Status><button className="row-action" onClick={() => toggleRider(rider.id)} disabled={['Assigned', 'On delivery'].includes(rider.status)}>{rider.status === 'Offline' ? 'Set available' : rider.status === 'Available' ? 'Set offline' : rider.status}</button></article>)}</div></div></>}
 
           {active === 'support' && <><PageHeader eyebrow="CUSTOMER CARE" title="Support desk." description="Track delivery questions and service issues with an accountable response." action={<span className="ops-demo-tag">{openCases} OPEN CASES</span>} /><div className="support-summary"><div><span className="support-summary-icon">◌</span><div><strong>{openCases} open</strong><small>Needs team follow-up</small></div></div><div><span className="support-summary-icon support-resolved">✓</span><div><strong>{cases.filter((item) => item.status === 'Resolved').length} resolved</strong><small>Sample cases handled</small></div></div><p>Refunds or strikes require a documented review. No customer data or live payment action is present in this preview.</p></div><div className="case-grid">{cases.map((item) => <article className="case-card" key={item.id}><div className="case-top"><span className={`case-icon case-${item.priority.toLowerCase()}`}>{item.type === 'Late delivery' ? '↗' : item.type === 'Price mismatch' ? '₨' : '◌'}</span><Status>{item.status}</Status></div><p className="case-id">{item.id} <i /> {item.age}</p><h2>{item.type}</h2><p className="case-meta">{item.customer} <span>·</span> Order {item.order}</p><div className="case-bottom"><span className={`priority-label priority-${item.priority.toLowerCase()}`}>{item.priority} priority</span>{item.status !== 'Resolved' ? <button className="row-action" onClick={() => updateCase(item.id)}>{item.status === 'Open' ? 'Start review' : 'Resolve case'}</button> : <span className="case-complete">✓ Closed</span>}</div></article>)}</div></>}
 
@@ -292,7 +271,7 @@ function AdminPage() {
           <footer className="ops-footer"><span>DAWACARE OPERATIONS <i /> CONCEPT PREVIEW</span><span>ILLUSTRATIVE DATA · NOT A LIVE SERVICE</span></footer>
         </div>
       </div>
-      {selectedOrder && <OrderWorkflowDrawer key={selectedOrder.id} order={selectedOrder} pharmacies={pharmacies} riders={riders} onClose={() => setSelectedOrderId('')} onConfirmPharmacy={confirmPharmacy} onReadyForRider={markReadyForRider} onAssignRider={assignRider} onConfirmPickup={confirmPickup} onStartDelivery={startDelivery} onCompleteDelivery={completeDelivery} />}
+      {selectedOrder && <OrderWorkflowDrawer key={selectedOrder.id} order={selectedOrder} pharmacies={pharmacies} onClose={() => setSelectedOrderId('')} onConfirmPharmacy={confirmPharmacy} onReadyForRider={markReadyForRider} onRetryDispatch={retryRiderDispatch} />}
     </main>
   )
 }

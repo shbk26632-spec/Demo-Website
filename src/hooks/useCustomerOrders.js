@@ -56,13 +56,13 @@ export default function useCustomerOrders() {
     }
   }, [refreshOrders])
 
-  const createOrder = useCallback(async ({ customer, area, items, preferredRiderId }) => {
+  const createOrder = useCallback(async ({ customer, area, items }) => {
     setError('')
     try {
       const result = await api('/api/demo/orders', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ customer, area, items, preferredRiderId }),
+        body: JSON.stringify({ customer, area, items }),
       })
       const nextTokens = [{ id: result.order.id, token: result.trackingToken }, ...trackingTokens]
       window.localStorage.setItem(TRACKING_KEY, JSON.stringify(nextTokens))
