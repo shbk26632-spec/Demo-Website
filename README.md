@@ -22,4 +22,21 @@ Open the customer storefront at `http://127.0.0.1:5173/`, the operations dashboa
 
 The rider console uses a profile switcher to simulate different riders; it is not rider authentication. Customer tracking tokens are stored in that customer's browser. Orders and workflow data persist in `data/dawacare-demo-workflow.json`.
 
-This is a local, single-server prototype: no real pharmacy or rider is contacted, and no payment or notification is sent. Do not deploy it publicly as-is. A production service needs real rider authentication, a hosted database, production session storage, and deployment-specific API configuration.
+This is a prototype: no real pharmacy or rider is contacted, and no payment or notification is sent. Rider selection is a demo profile switcher, not rider authentication. Do not use real customer or pharmacy data.
+
+## Deploy to Vercel
+
+The Vercel setup runs the React/Vite pages as static assets and the Express API as a serverless function. Supabase stores project and workflow state, admin sessions, and uploaded media; the local JSON files are not used in production.
+
+1. Create a Supabase project and run [`supabase/schema.sql`](./supabase/schema.sql) in its SQL Editor.
+2. In Vercel, import the GitHub repository. The Vercel project root should be the directory containing this `package.json`.
+3. Add these environment variables in the Vercel project settings for Production (and Preview if needed):
+   - `SUPABASE_URL`: the Supabase project URL.
+   - `SUPABASE_SERVICE_ROLE_KEY`: the Supabase service-role key. Keep this secret and only add it as a server-side Vercel variable.
+   - `ADMIN_EMAIL` and `ADMIN_PASSWORD`: credentials for the operations console.
+   - `SESSION_SECRET`: a long, random secret used to sign persistent admin sessions.
+4. Deploy. Vercel runs `npm run build`; API routes are served by `api/[...path].mjs`.
+
+The database starts with the demo sample data. The storefront, rider console, and order workflow are demonstrations only; rider actions are intentionally unauthenticated and must not be used for real deliveries. A real service needs rider identity and authorization, production-grade access controls, and a review of the order and customer-data model.
+
+For local development, the existing file-backed setup still works with `npm install`, `npm run server`, and `npm run dev`. Optional Supabase variables in `.env` switch local API persistence to Supabase.

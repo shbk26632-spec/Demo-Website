@@ -2,6 +2,7 @@ import 'dotenv/config'
 import express from 'express'
 import session from 'express-session'
 import multer from 'multer'
+import { createClient } from '@supabase/supabase-js'
 import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -16,6 +17,24 @@ const projectsPath = path.join(dataDir, 'projects.json')
 const demoWorkflowPath = path.join(dataDir, 'dawacare-demo-workflow.json')
 const app = express()
 const port = Number(process.env.API_PORT || 5175)
+const isVercel = Boolean(process.env.VERCEL)
+const supabaseUrl = process.env.SUPABASE_URL
+const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY
+const hasSupabaseConfig = Boolean(supabaseUrl || supabaseServiceRoleKey)
+
+if (hasSupabaseConfig && !(supabaseUrl && supabaseServiceRoleKey)) {
+  throw new Error('Set both SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.')
+}
+if (isVercel && !hasSupabaseConfig) {
+  throw new Error('Vercel deployment requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.')
+}
+if (isVercel && (!process.env.ADMIN_EMAIL || !process.env.ADMIN_PASSWORD || !process.env.SESSION_SECRET)) {
+  throw new Error('Vercel deployment requires ADMIN_EMAIL, ADMIN_PASSWORD, and SESSION_SECRET.')
+}
+
+const supabase = hasSupabaseConfig
+  ? createClient(supabaseUrl, supabaseServiceRoleKey, { auth: { persistSession: false } })
+  : null
 
 const starterProjects = [
   { id: 'northstar', title: 'Northstar Finance', type: 'PRODUCT DESIGN · 2025', description: 'A calmer way to make confident decisions with money.', mark: 'N' },
@@ -23,20 +42,70 @@ const starterProjects = [
   { id: 'fieldnotes', title: 'Fieldnotes', type: 'WEB DEVELOPMENT · 2024', description: 'A tiny corner of the internet for ideas worth keeping.', mark: 'f_' },
 ]
 
-await fs.mkdir(dataDir, { recursive: true })
-await fs.mkdir(uploadDir, { recursive: true })
-try { await fs.access(projectsPath) } catch { await fs.writeFile(projectsPath, JSON.stringify(starterProjects, null, 2)) }
-try { await fs.access(demoWorkflowPath) } catch { await fs.writeFile(demoWorkflowPath, JSON.stringify(createInitialWorkflow(), null, 2)) }
+if (!supabase) {
+  await fs.mkdir(dataDir, { recursive: true })
+  await fs.mkdir(uploadDir, { recursive: true })
+  try { await fs.access(projectsPath) } catch { await fs.writeFile(projectsPath, JSON.stringify(starterProjects, null, 2)) }
+  try { await fs.access(demoWorkflowPath) } catch { await fs.writeFile(demoWorkflowPath, JSON.stringify(createInitialWorkflow(), null, 2)) }
+}
 
 app.use(express.json({ limit: '1mb' }))
+app.set('trust proxy', 1)
+
+class SupabaseSessionStore extends session.Store {
+  constructor(client) {
+    super()
+    this.client = client
+  }
+
+  get(sessionId, callback) {
+    this.client.from('app_sessions')
+      .select('session_data, expires_at')
+      .eq('session_id', sessionId)
+      .maybeSingle()
+      .then(({ data, error }) => {
+        if (error) return callback(error)
+        if (!data) return callback(null, null)
+        if (Date.parse(data.expires_at) <= Date.now()) {
+          return this.destroy(sessionId, (destroyError) => callback(destroyError || null, null))
+        }
+        callback(null, data.session_data)
+      })
+      .catch(callback)
+  }
+
+  set(sessionId, sessionData, callback = () => {}) {
+    const expiresAt = sessionData.cookie?.expires
+      ? new Date(sessionData.cookie.expires).toISOString()
+      : new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString()
+    this.client.from('app_sessions')
+      .upsert({ session_id: sessionId, session_data: sessionData, expires_at: expiresAt })
+      .then(({ error }) => callback(error || null))
+      .catch(callback)
+  }
+
+  touch(sessionId, sessionData, callback = () => {}) {
+    this.set(sessionId, sessionData, callback)
+  }
+
+  destroy(sessionId, callback = () => {}) {
+    this.client.from('app_sessions')
+      .delete()
+      .eq('session_id', sessionId)
+      .then(({ error }) => callback(error || null))
+      .catch(callback)
+  }
+}
+
 app.use(session({
+  ...(supabase && { store: new SupabaseSessionStore(supabase) }),
   name: 'portfolio.admin',
   secret: process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex'),
   resave: false,
   saveUninitialized: false,
-  cookie: { httpOnly: true, sameSite: 'lax', secure: false, maxAge: 8 * 60 * 60 * 1000 },
+  cookie: { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: 8 * 60 * 60 * 1000 },
 }))
-app.use('/uploads', express.static(uploadDir))
+if (!supabase) app.use('/uploads', express.static(uploadDir))
 
 const upload = multer({
   storage: multer.diskStorage({
@@ -60,6 +129,31 @@ function requireAdmin(request, response, next) {
   if (request.session.authenticated) return next()
   return response.status(401).json({ error: 'Please sign in to manage this workspace.' })
 }
+
+async function readStoredState(key, initialValue) {
+  const { data, error } = await supabase.from('app_state')
+    .select('revision, value')
+    .eq('key', key)
+    .maybeSingle()
+  if (error) throw error
+  if (data) return data
+
+  const { error: insertError } = await supabase.from('app_state')
+    .upsert({ key, revision: 1, value: initialValue }, { onConflict: 'key', ignoreDuplicates: true })
+  if (insertError) throw insertError
+  return readStoredState(key, initialValue)
+}
+
+async function writeStoredState(key, value, revision) {
+  const { data, error } = await supabase.from('app_state')
+    .update({ value, revision: revision + 1, updated_at: new Date().toISOString() })
+    .eq('key', key)
+    .eq('revision', revision)
+    .select('key')
+  if (error) throw error
+  return data.length > 0
+}
+
 const serviceZones = {
   'Gulberg III': 'gulberg',
   'Gulberg II': 'gulberg',
@@ -77,10 +171,21 @@ function findNearbyAvailableRiders(workflow, area) {
     .sort((left, right) => left.priority - right.priority || left.rider.name.localeCompare(right.rider.name))
     .map(({ rider }) => rider)
 }
-async function readProjects() { return JSON.parse(await fs.readFile(projectsPath, 'utf8')) }
-async function writeProjects(projects) { await fs.writeFile(projectsPath, JSON.stringify(projects, null, 2)) }
-async function readDemoWorkflow() {
-  const workflow = JSON.parse(await fs.readFile(demoWorkflowPath, 'utf8'))
+async function readProjects() {
+  if (supabase) return (await readStoredState('projects', starterProjects)).value
+  return JSON.parse(await fs.readFile(projectsPath, 'utf8'))
+}
+async function writeProjects(projects) {
+  if (supabase) {
+    const current = await readStoredState('projects', starterProjects)
+    if (!await writeStoredState('projects', projects, current.revision)) {
+      throw httpError(409, 'Projects were changed in another session. Reload and try again.')
+    }
+    return
+  }
+  await fs.writeFile(projectsPath, JSON.stringify(projects, null, 2))
+}
+function normalizeDemoWorkflow(workflow) {
   const seedRiders = new Map(initialRiders.map((rider) => [rider.id, rider]))
   const riders = workflow.riders.map((rider) => {
     const seed = seedRiders.get(rider.id)
@@ -107,6 +212,12 @@ async function readDemoWorkflow() {
   })
   return { ...workflow, riders, orders }
 }
+async function readDemoWorkflow() {
+  const workflow = supabase
+    ? (await readStoredState('workflow', createInitialWorkflow())).value
+    : JSON.parse(await fs.readFile(demoWorkflowPath, 'utf8'))
+  return normalizeDemoWorkflow(workflow)
+}
 async function writeDemoWorkflow(workflow) {
   const temporaryPath = `${demoWorkflowPath}.${crypto.randomUUID()}.tmp`
   try {
@@ -120,6 +231,20 @@ async function writeDemoWorkflow(workflow) {
 
 let workflowQueue = Promise.resolve()
 function mutateDemoWorkflow(mutation) {
+  if (supabase) {
+    return (async () => {
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        const snapshot = await readStoredState('workflow', createInitialWorkflow())
+        const current = normalizeDemoWorkflow(snapshot.value)
+        const transaction = mutation(current)
+        if (!transaction || !transaction.workflow) throw new Error('Order workflow transaction did not return valid data.')
+        if (transaction.workflow === current) return transaction.result
+        if (await writeStoredState('workflow', transaction.workflow, snapshot.revision)) return transaction.result
+      }
+      throw httpError(503, 'The workflow is busy. Please retry your request.')
+    })()
+  }
+
   let result
   const operation = workflowQueue.then(async () => {
     const current = await readDemoWorkflow()
@@ -535,13 +660,45 @@ app.post('/api/demo/admin/cases/:id/update', requireAdmin, async (request, respo
     response.json(result)
   } catch (error) { next(error) }
 })
-app.post('/api/upload', requireAdmin, upload.single('file'), (request, response) => {
-  if (!request.file) return response.status(400).json({ error: 'Choose an image or video first.' })
-  response.json({ url: `/uploads/${request.file.filename}`, kind: request.file.mimetype.startsWith('video/') ? 'video' : 'image' })
+app.post('/api/upload', requireAdmin, (request, response, next) => {
+  if (supabase) {
+    const { fileName, contentType } = request.body || {}
+    const extension = typeof fileName === 'string' ? path.extname(fileName).toLowerCase() : ''
+    const allowedTypes = new Set([
+      'image/jpeg', 'image/png', 'image/webp', 'image/gif',
+      'video/mp4', 'video/webm', 'video/quicktime',
+    ])
+    if (!allowedTypes.has(contentType) || !extension) {
+      return response.status(400).json({ error: 'Choose a supported image or video file.' })
+    }
+    const storagePath = `${crypto.randomUUID()}${extension}`
+    return supabase.storage.from('portfolio-uploads').createSignedUploadUrl(storagePath)
+      .then(({ data, error }) => {
+        if (error) throw error
+        const { data: publicUrl } = supabase.storage.from('portfolio-uploads').getPublicUrl(storagePath)
+        response.json({
+          path: storagePath,
+          token: data.token,
+          url: publicUrl.publicUrl,
+          kind: contentType.startsWith('video/') ? 'video' : 'image',
+        })
+      })
+      .catch(next)
+  }
+
+  upload.single('file')(request, response, (error) => {
+    if (error) return next(error)
+    if (!request.file) return response.status(400).json({ error: 'Choose an image or video first.' })
+    response.json({ url: `/uploads/${request.file.filename}`, kind: request.file.mimetype.startsWith('video/') ? 'video' : 'image' })
+  })
 })
 app.use((error, _request, response, _next) => {
   console.error(error.message)
   response.status(error.status || (error instanceof multer.MulterError ? 400 : 500)).json({ error: error.message || 'Server error.' })
 })
 
-app.listen(port, '127.0.0.1', () => console.log(`DawaCare API listening on http://127.0.0.1:${port}`))
+export default app
+
+if (!isVercel) {
+  app.listen(port, '127.0.0.1', () => console.log(`DawaCare API listening on http://127.0.0.1:${port}`))
+}

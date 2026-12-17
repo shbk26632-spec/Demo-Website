@@ -6,11 +6,12 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5173",
     "admin": "vite --host 127.0.0.1 --port 5174 --open /admin.html",
-    "server": "node server.mjs",
+    "server": "node local-server.mjs",
     "build": "vite build",
     "preview": "vite preview"
   },
   "dependencies": {
+    "@supabase/supabase-js": "latest",
     "@vitejs/plugin-react": "latest",
     "dotenv": "latest",
     "express": "latest",

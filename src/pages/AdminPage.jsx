@@ -56,14 +56,14 @@ function OperationsLogin({ onLogin, initialError = '' }) {
     <img src="/dawacare-logo%20(1).png" alt="DawaCare" />
     <p className="ops-eyebrow">SECURE OPERATIONS CONSOLE</p>
     <h1>Sign in to manage orders.</h1>
-    <p>Use the admin credentials configured for this local API. Customer order requests remain available without signing in.</p>
+    <p>Use the operations credentials configured for this demo environment. Customer order requests remain available without signing in.</p>
     <form onSubmit={submit}>
       <label>Email<input type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
       <label>Password<input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required /></label>
       {error && <p className="ops-login-error" role="alert">{error}</p>}
       <button className="ops-primary-button" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'} <span>→</span></button>
     </form>
-    <small>Demo backend · local JSON persistence · not a live service</small>
+    <small>Demo backend · sample data · not a live service</small>
   </section></main>
 }
 
@@ -226,7 +226,7 @@ function AdminPage() {
     return <main className="ops-login-page"><section className="ops-login-card"><p className="ops-eyebrow">SECURE OPERATIONS CONSOLE</p><h1>Checking your session…</h1></section></main>
   }
   if (authStatus !== 'authenticated') {
-    return <OperationsLogin onLogin={() => setAuthStatus('authenticated')} initialError={authStatus === 'offline' ? 'The local API is unavailable. Start the server and try again.' : ''} />
+    return <OperationsLogin onLogin={() => setAuthStatus('authenticated')} initialError={authStatus === 'offline' ? 'The API is unavailable. Try again when the service is back online.' : ''} />
   }
   if (!workflow) {
     return <main className="ops-login-page"><section className="ops-login-card"><p className="ops-eyebrow">SECURE OPERATIONS CONSOLE</p><h1>Loading order workspace…</h1>{workflowError && <p className="ops-login-error" role="alert">{workflowError}</p>}<button className="ops-primary-button" onClick={() => refreshWorkflow().catch(() => {})}>Retry connection <span>→</span></button></section></main>
@@ -244,7 +244,7 @@ function AdminPage() {
       <div className="ops-main">
         <header className="ops-topbar"><button className="ops-menu-toggle" onClick={() => setMenuOpen((open) => !open)} aria-label="Toggle navigation" aria-expanded={menuOpen} aria-controls="ops-navigation">☰</button><div className="ops-breadcrumb"><span>Workspace</span><i>/</i><strong>{navigation.find((item) => item.id === active)?.label}</strong></div><div className="ops-topbar-right"><span className="demo-badge"><i /> DEMO WORKSPACE</span><button className="ops-sign-out" onClick={logout}>Sign out</button></div></header>
         <div className="ops-content">
-          <div className="demo-notice"><span>i</span><p><strong>Preview with sample data.</strong> Changes persist in the local backend and appear on the customer storefront; no live service is contacted.</p><span className="demo-notice-label">NOT LIVE</span></div>
+          <div className="demo-notice"><span>i</span><p><strong>Preview with sample data.</strong> Changes persist in the demo database and appear on the customer storefront; no live service is contacted.</p><span className="demo-notice-label">NOT LIVE</span></div>
           {workflowError && <div className="ops-data-error" role="alert">{workflowError} <button onClick={() => refreshWorkflow().catch(() => {})}>Retry</button></div>}
           {notice && <div className="ops-toast" role="status">{notice}<button onClick={() => setNotice('')} aria-label="Dismiss notification">×</button></div>}
 
